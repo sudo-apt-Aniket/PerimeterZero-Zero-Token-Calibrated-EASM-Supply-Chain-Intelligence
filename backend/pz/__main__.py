@@ -1,7 +1,7 @@
 """PerimeterZero CLI.
 
   python -m pz scan [--max-hosts N] [--no-ports] [--no-wayback]   run a full scan
-  python -m pz export [path]                                       write latest snapshot JSON (for demo mode)
+  python -m pz export [path] [--redact]                            write latest snapshot JSON (for demo mode)
   python -m pz serve [--port 8000]                                 start the API + dashboard
   python -m pz stop                                                trip the kill switch
   python -m pz audit-verify                                        verify the hash-chained audit log
@@ -28,6 +28,7 @@ def main(argv=None):
     s.add_argument("--reuse", action="store_true", help="re-run AI/analysis on the last collection (no new packets)")
     e = sub.add_parser("export")
     e.add_argument("path", nargs="?", default=str(config.ROOT / "frontend" / "public" / "data" / "snapshot.json"))
+    e.add_argument("--redact", action="store_true", help="pseudonymise hosts, co-tenant domains and IPs (public demo)")
     sv = sub.add_parser("serve")
     sv.add_argument("--port", type=int, default=8000)
     sv.add_argument("--host", default="127.0.0.1")
@@ -46,6 +47,10 @@ def main(argv=None):
         if not snap:
             sys.exit("no completed scan yet - run `python -m pz scan` first")
         snap["meta"]["mode"] = "demo-snapshot"
+        if a.redact:
+            from .redact_snapshot import redact_snapshot
+            snap, st = redact_snapshot(snap)
+            print(f"redacted: {st['hosts']} subdomains, {st['foreign_replacements']} co-tenant domain mentions, {st['ips']} IPs")
         p = Path(a.path)
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(json.dumps(snap, default=str), encoding="utf-8")

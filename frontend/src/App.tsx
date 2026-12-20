@@ -69,6 +69,7 @@ export default function App() {
         <div className="top">
           <span className="title">{TITLES[page] || "Overview"}</span>
           <span className={`pill ${live ? "live" : "demo"}`}>{live ? "LIVE backend" : "DEMO snapshot"}</span>
+          {(snap.meta as any).redacted && <span className="pill" title={(snap.meta as any).redaction_note}>🔒 hosts &amp; IPs pseudonymised</span>}
           <span className="pill" title="Tier-2 calibrated decision engine">◆ {de.model}</span>
           <span className="pill">{snap.meta.duration_s}s scan · {snap.guardrails.governor.requests} req · peak {snap.guardrails.governor.peak_rps_1s_window} req/s</span>
           <span className="pill" style={{ color: snap.guardrails.audit_verify.ok ? "var(--good)" : "var(--critical)" }}>audit chain {snap.guardrails.audit_verify.ok ? "✔" : "✖"}</span>

@@ -119,7 +119,7 @@ const fmt = (n) => (n == null ? "–" : Number(n).toLocaleString("en-IN"));
     [tri.analyst_queue_reduction_pct != null ? `${tri.analyst_queue_reduction_pct}%` : "–", "raw CVE matches ruled out", GREEN, `${fmt(tri.naive_cpe_matches)} raw → ${fmt(tri.ai_confirmed)} confirmed · ${fmt(tri.ai_verify)} verify`],
     [fmt(m.ips), "IPs across " + fmt(m.asns) + " ASNs", CYAN, "RIPEstat attribution"], [fmt(m.certs_ct), "CT certificates analysed", PURPLE, "historical + newly issued"]];
   st.forEach(([v, l, c, sub], i) => stat(sl, 0.6 + (i % 4) * 3.05, 1.85 + Math.floor(i / 4) * 1.7, 2.85, v, l, c, sub));
-  T(sl, `Collected in ~18 min with ${fmt(g.governor.requests)} requests, peak ${g.governor.peak_rps_1s_window} req/s, ${Object.keys(g.governor.circuit_open_hosts || {}).length} WAF-protected hosts respected by the circuit breaker, ${fmt(g.blocked_count)} requests blocked by policy.`,
+  T(sl, `Collected in ~18 min · ${fmt(g.governor.requests)} requests in total incl. OSINT and AI API calls, peak ${g.governor.peak_rps_1s_window} req/s, ${Object.keys(g.governor.circuit_open_hosts || {}).length} WAF-protected hosts respected by the circuit breaker, ${fmt(g.blocked_count)} requests blocked by policy.`,
     { x: 0.6, y: 5.45, w: 12.1, h: 0.6, fontSize: 14, color: MUTED });
   T(sl, `Decision engine: ${de.model} · ${fmt(de.questions_asked)} calibrated questions · est. AI cost $${de.est_cost_usd}`, { x: 0.6, y: 6.1, w: 12.1, h: 0.4, fontSize: 13, color: DIM });
 }

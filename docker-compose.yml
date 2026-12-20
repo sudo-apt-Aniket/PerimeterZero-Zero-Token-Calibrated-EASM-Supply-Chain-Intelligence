@@ -1,0 +1,8 @@
+services:
+  pz:
+    build: .
+    ports: ["8000:8000"]
+    env_file: [.env]
+    volumes:
+      - ./backend/data:/app/backend/data
+      - ./scope.yaml:/app/scope.yaml:ro

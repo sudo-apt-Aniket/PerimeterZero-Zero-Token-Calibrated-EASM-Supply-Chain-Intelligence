@@ -1,0 +1,7 @@
+.git
+.env
+reference
+backend/.venv
+backend/data
+frontend/node_modules
+frontend/dist

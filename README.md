@@ -48,7 +48,11 @@ The multipliers are KEV ×1.25, dangling DNS ×1.30, exposed non-prod ×1.10 and
 ## Run it
 
 ### Option A — just look at the demo
-Open the demo link above. It is the static dashboard running on the bundled snapshot of a real scan.
+Open the demo link above. It is the static dashboard running on a snapshot of a real scan.
+
+> **Real-scan data is not committed to this public repo.** `frontend/public/data/snapshot.json`, the deck and the
+> screenshots name live AU Bank hosts, so they ship only in the submission zip. From a clone, run a scan (Option B) and
+> `python -m pz export` first. The demo then reads the exported file.
 
 Or serve it locally:
 ```bash

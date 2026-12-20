@@ -96,10 +96,18 @@ def _parse_nvd_item(item: dict) -> dict:
             version = key.replace("cvssMetric", "")
             break
     cwes = sorted({d["value"] for w in cve.get("weaknesses", []) for d in w.get("description", []) if d.get("value", "").startswith("CWE")})
+    matches = []
+    for conf in cve.get("configurations", []):
+        for node in conf.get("nodes", []):
+            for cm in node.get("cpeMatch", []):
+                if cm.get("vulnerable"):
+                    matches.append({k: cm.get(k) for k in ("criteria", "versionStartIncluding", "versionStartExcluding",
+                                                          "versionEndIncluding", "versionEndExcluding")})
     return {
         "id": cve.get("id"), "description": desc[:1200], "cvss": cvss, "cvss_vector": vector, "severity": sev,
         "cvss_version": version, "published": cve.get("published"), "cwes": cwes,
         "kev_listed_by_nvd": bool(cve.get("cisaExploitAdd")),
+        "cpe_matches": matches[:40],
     }
 
 
@@ -128,3 +136,44 @@ async def nvd_for_cpe(http: SafeHTTP, vendor: str, product: str, version: str, m
         for c in cached:
             results[c["id"]] = c
     return list(results.values())
+
+
+def _v(x):
+    from packaging.version import InvalidVersion, Version
+    try:
+        return Version(x)
+    except (InvalidVersion, TypeError):
+        return None
+
+
+def version_in_range(version: str, product: str, matches: list[dict]) -> str:
+    """'in' | 'out' | 'unbounded' | 'unknown' - deterministic check of NVD affected ranges for this product."""
+    v = _v(version)
+    if v is None:
+        return "unknown"
+    rel = [m for m in matches if f":{product}:" in (m.get("criteria") or "")] or matches
+    if not rel:
+        return "unknown"
+    verdicts = []
+    for m in rel:
+        parts = (m.get("criteria") or "").split(":")
+        exact = parts[5] if len(parts) > 5 else "*"
+        bounds = [m.get(k) for k in ("versionStartIncluding", "versionStartExcluding", "versionEndIncluding", "versionEndExcluding")]
+        if exact not in ("*", "-", ""):
+            ev = _v(exact)
+            verdicts.append("in" if ev is not None and ev == v else "out")
+            continue
+        if not any(bounds):
+            verdicts.append("unbounded")
+            continue
+        ok = True
+        if m.get("versionStartIncluding") and _v(m["versionStartIncluding"]) and v < _v(m["versionStartIncluding"]): ok = False
+        if m.get("versionStartExcluding") and _v(m["versionStartExcluding"]) and v <= _v(m["versionStartExcluding"]): ok = False
+        if m.get("versionEndIncluding") and _v(m["versionEndIncluding"]) and v > _v(m["versionEndIncluding"]): ok = False
+        if m.get("versionEndExcluding") and _v(m["versionEndExcluding"]) and v >= _v(m["versionEndExcluding"]): ok = False
+        verdicts.append("in" if ok else "out")
+    if "in" in verdicts:
+        return "in"
+    if "unbounded" in verdicts:
+        return "unbounded"
+    return "out"

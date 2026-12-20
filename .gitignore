@@ -22,3 +22,11 @@ dist/
 .claude/
 backend/data/*.log
 backend/data/last_collection.json
+frontend/tsconfig.tsbuildinfo
+
+# real-scan data about AU Bank hosts - kept out of the public repo
+frontend/public/data/snapshot.json
+docs/PerimeterZero_Deck.pptx
+docs/PerimeterZero_Deck.pdf
+docs/screenshots/
+deliverables/

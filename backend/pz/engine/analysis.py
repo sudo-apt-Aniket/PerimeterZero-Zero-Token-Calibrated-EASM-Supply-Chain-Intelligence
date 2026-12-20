@@ -73,7 +73,7 @@ def evidence_for_ai(a: dict) -> dict:
     for j in a.get("js") or []:
         routes += [r["path"] for r in j.get("routes", [])]
     return {
-        "host": a["host"], "discovered_via": a.get("sources"), "only_in_historical_records": a.get("only_historical"),
+        "host": a["host"], "alias_of": a.get("alias_of"), "discovered_via": a.get("sources"), "only_in_historical_records": a.get("only_historical"),
         "dns": {"ips": a.get("ips", [])[:4], "cname_chain": a.get("cname_chain"), "dangling_cname": a.get("dangling"),
                 "asn_holder": a.get("asn_holder"), "prefix": a.get("prefix")},
         "http": {"status": w.get("status"), "final_url": w.get("final_url"), "redirects": w.get("redirects"),
@@ -255,8 +255,14 @@ def attribution_candidates(assets: dict) -> list[dict]:
     C: dict[str, dict] = {}
     for h, a in assets.items():
         t = a.get("tls") or {}
+        foreign_n = sum(1 for x in (t.get("sans") or []) if not SCOPE.in_scope(x.lstrip("*.")))
         for s in t.get("sans") or []:
             s = s.lstrip("*.")
+            if s and not SCOPE.in_scope(s) and foreign_n >= 10:
+                c = C.setdefault(s, {"domain": s, "evidence": [], "signals": set()})
+                c["signals"].add("multi-tenant-cert")
+                c["evidence"].append(f"co-tenant on shared certificate of {h} ({foreign_n} foreign SANs)")
+                continue
             if s and not SCOPE.in_scope(s):
                 c = C.setdefault(s, {"domain": s, "evidence": [], "signals": set()})
                 c["signals"].add("shared-tls-san")
@@ -272,6 +278,10 @@ def attribution_candidates(assets: dict) -> list[dict]:
     out = []
     for c in C.values():
         s = c["signals"]
+        if "multi-tenant-cert" in s and "cert-org-au" not in s:
+            out.append({"domain": c["domain"], "signals": sorted(s), "evidence": c["evidence"][:5], "baseline_p": 0.08,
+                        "active_scanning": "blocked (not in authorised scope - passive only)"})
+            continue
         p = 0.3 + (0.45 if "cert-org-au" in s else 0) + (0.15 if re.search(r"\bau|aubank|au-?bank|ausfb", c["domain"]) else 0) + \
             (0.1 if "shared-tls-san" in s else 0)
         out.append({"domain": c["domain"], "signals": sorted(s), "evidence": c["evidence"][:5], "baseline_p": round(min(p, 0.95), 2),
@@ -308,6 +318,8 @@ def build_paths(assets: dict, vendors: list[dict], apex_info: dict) -> list[dict
 
     # 2. third-party script without SRI on login / high-value pages
     for h, a in assets.items():
+        if a.get("alias_of"):
+            continue
         w = a.get("web") or {}
         crit = (a.get("decisions") or {}).get("criticality", {}).get("score", 0) or 0
         if not (w.get("has_login_form") or crit >= 3):
@@ -349,6 +361,8 @@ def build_paths(assets: dict, vendors: list[dict], apex_info: dict) -> list[dict
 
     # 4. exposed non-production with sensitive surface
     for h, a in assets.items():
+        if a.get("alias_of"):
+            continue
         env, conf, _ = env_of(a)
         if env in ("production", "other") or not live_web(a):
             continue
@@ -388,8 +402,30 @@ def build_paths(assets: dict, vendors: list[dict], apex_info: dict) -> list[dict
               ["Publish DMARC with p=quarantine/reject after monitoring", "Tighten SPF to -all", "Sign outbound mail with DKIM"],
               [{"source": "DNS", "excerpt": f"DMARC: {dmarc[:200] or 'none'} | SPF: {(spf[0] if spf else 'none')[:200]}"}], [apex])
 
+    # 7. shared multi-tenant certificate -> hosted third-party platform
+    seen_cert = set()
+    for h, a in assets.items():
+        t = a.get("tls") or {}
+        foreign = [x for x in (t.get("sans") or []) if not SCOPE.in_scope(x.lstrip("*."))]
+        if a.get("alias_of") or len(foreign) < 10 or t.get("cert_sha256") in seen_cert:
+            continue
+        seen_cert.add(t.get("cert_sha256"))
+        regs = sorted({reg_domain(x.lstrip("*.")) for x in foreign})
+        P("multi-tenant-platform", f"{h} shares one TLS certificate with {len(regs)} other organisations' domains (multi-tenant third-party platform)",
+          [{"label": f"Third-party platform operator (cert issued to '{t.get('subject_org') or t.get('subject_cn')}')", "type": "vendor"},
+           {"label": f"{h} + {len(regs)} other tenants ({', '.join(regs[:3])}, ...)", "type": "asset"},
+           {"label": "Shared private key / shared infrastructure blast radius", "type": "impact"}],
+          "high", "The AU-branded service is served from infrastructure shared with many other companies. A compromise of the platform or its "
+                  "shared certificate key affects every tenant at once, and AU has limited visibility into the platform's controls.",
+          ["Confirm the vendor relationship and contractual security obligations (RBI outsourcing guidelines)",
+           "Request a dedicated certificate / tenant isolation for AU traffic", "Add the platform to third-party risk monitoring"],
+          [{"source": f"tls://{h}:443", "excerpt": f"subject={t.get('subject_cn')} org={t.get('subject_org')} SANs={len(t.get('sans') or [])} e.g. {', '.join(foreign[:5])}"}],
+          [h], {"tenants": len(regs)})
+
     # 6. undocumented API surface in production JS
     for h, a in assets.items():
+        if a.get("alias_of"):
+            continue
         routes = {r["path"] for j in a.get("js") or [] for r in j.get("routes", [])} | {r["path"] for j in a.get("js") or [] for r in (j.get("ai_routes") or [])}
         if len(routes) >= 5 and not any(p.get("found") for p in a.get("api_probes", [])):
             P("undocumented-api", f"{len(routes)} undocumented API routes exposed via JavaScript on {h}",
@@ -449,12 +485,14 @@ def build_findings(assets, apis, vulns, paths, vendors, apex_info, ct_certs) -> 
                                                         "baseline_band": v["baseline_band"]})
     for p in paths:
         E = {"dangling-cname": 0.9, "unpinned-script-auth": 0.6, "vendor-concentration": 0.4, "nonprod-exposed": 0.55,
-             "email-spoofing": 0.6, "undocumented-api": 0.45}.get(p["kind"], 0.5)
+             "email-spoofing": 0.6, "undocumented-api": 0.45, "multi-tenant-platform": 0.45}.get(p["kind"], 0.5)
         mult = {"dangling-cname": ["Dangling DNS"], "nonprod-exposed": ["Exposed non-prod"]}.get(p["kind"], [])
-        _f(F, p["kind"], "supply-chain" if p["kind"] in ("unpinned-script-auth", "vendor-concentration", "dangling-cname") else "exposure",
+        _f(F, p["kind"], "supply-chain" if p["kind"] in ("unpinned-script-auth", "vendor-concentration", "dangling-cname", "multi-tenant-platform") else "exposure",
            p["title"], p["assets"][0] if p["assets"] else "", p.get("confidence", 0.6), E, p["evidence"], p["remediation"],
            src=p.get("decision_source", "baseline"), mult=mult, extra={"path_id": p["id"], "impact": p["impact"], "hops": p["hops"]})
     for h, a in assets.items():
+        if a.get("alias_of"):
+            continue
         w = a.get("web") or {}
         t = a.get("tls") or {}
         live = live_web(a)
@@ -781,7 +819,7 @@ def _asset_row(a: dict) -> dict:
     env, env_conf, env_src = env_of(a)
     d = a.get("decisions") or {}
     return {
-        "id": a["id"], "host": a["host"], "apex": a["apex"], "sources": a.get("sources"), "ips": a.get("ips"), "asn": a.get("asn"),
+        "id": a["id"], "host": a["host"], "apex": a["apex"], "alias_of": a.get("alias_of"), "sources": a.get("sources"), "ips": a.get("ips"), "asn": a.get("asn"),
         "asn_holder": a.get("asn_holder"), "prefix": a.get("prefix"), "cname_chain": a.get("cname_chain"), "dangling": a.get("dangling"),
         "only_historical": a.get("only_historical"), "probed": a.get("probed"), "live": live_web(a),
         "status": w.get("status"), "title": w.get("title"), "final_url": w.get("final_url"), "redirects": w.get("redirects"),

@@ -206,7 +206,9 @@ def host_questions(cves: list[dict]) -> dict[str, dict]:
         q[key] = noul(
             f"Does {c['id']} genuinely apply to this asset and is it plausibly exploitable from the internet? "
             f"Matched technology: {c['product']} version '{c.get('version') or 'unknown'}' (version precision: {c.get('version_precision')}, "
-            f"evidence: {c.get('evidence', '')[:160]}). CVSS {c.get('cvss')} vector {c.get('cvss_vector')}. "
+            f"evidence: {c.get('evidence', '')[:160]}). Deterministic NVD range check: '{c.get('range_check')}' "
+            f"(in = version inside an affected range, out = outside all ranges, unbounded = NVD lists no version bounds). "
+            f"CVE published {str(c.get('published'))[:10]}. CVSS {c.get('cvss')} vector {c.get('cvss_vector')}. "
             f"Description: {c.get('description', '')[:700]} "
             "Answer yes only if the detected version is affected AND the vulnerable feature/component is plausibly reachable "
             "externally given the evidence (open ports, WAF/CDN in front, client-side vs server-side, required non-default configuration, "

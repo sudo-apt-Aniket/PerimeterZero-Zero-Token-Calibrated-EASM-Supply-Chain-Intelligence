@@ -186,38 +186,7 @@ async def run_scan(max_hosts: int | None = None, do_ports: bool = True, use_wayb
                 a["edge"] = next((t["product"] for t in a["techs"] if t["category"] == "cdn-waf"), "")
                 assets[h] = a
 
-            # ------------------------------------------------ 4. CVE mapping (NVD + EPSS + KEV)
-            P.set("intel", "Loading CISA KEV catalogue", 72)
-            kev = await vi.load_kev(http)
-            prod_versions = {}
-            for a in assets.values():
-                for t in a["techs"]:
-                    if t.get("version") and t.get("cpe_product"):
-                        prod_versions[(t["vendor"], t["cpe_product"], t["version"])] = t
-            P.set("intel", f"NVD CPE lookups for {len(prod_versions)} product/version pairs", 74)
-            cve_by_pv: dict[tuple, list] = {}
-            for i, (key, t) in enumerate(prod_versions.items()):
-                if KILL.tripped:
-                    break
-                cve_by_pv[key] = await vi.nvd_for_cpe(http, key[0], key[1], key[2])
-                P.set("intel", f"NVD {i + 1}/{len(prod_versions)}: {t['product']} {key[2]} -> {len(cve_by_pv[key])} CVEs")
-            all_cves = sorted({c["id"] for lst in cve_by_pv.values() for c in lst})
-            P.set("intel", f"EPSS scores for {len(all_cves)} CVEs", 78)
-            epss = await vi.epss_scores(http, all_cves)
-
-            # candidate vulns per asset
-            cand: dict[str, list] = defaultdict(list)
-            for a in assets.values():
-                for t in a["techs"]:
-                    for c in cve_by_pv.get((t["vendor"], t["cpe_product"], t.get("version")), []):
-                        cand[a["host"]].append({**c, "product": t["product"], "version": t["version"],
-                                                "version_precision": t["version_precision"], "evidence": t["evidence"],
-                                                "tech_confidence": t["confidence"], "kev": c["id"] in kev,
-                                                "kev_meta": kev.get(c["id"]), "epss": (epss.get(c["id"]) or {}).get("epss"),
-                                                "epss_pct": (epss.get(c["id"]) or {}).get("percentile")})
-            for h in cand:   # most dangerous first, cap per host
-                cand[h] = sorted(cand[h], key=lambda c: (not c["kev"], -(c.get("epss") or 0), -(c.get("cvss") or 0)))[:300]
-
+            cand = await enrich_cves(http, assets, P)
 
             coll_path.write_text(json.dumps({
                 "collected_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "assets": assets, "cand": cand,
@@ -225,6 +194,11 @@ async def run_scan(max_hosts: int | None = None, do_ports: bool = True, use_wayb
                 "names": {k: sorted(v) for k, v in names.items()}, "blocked": http.blocked,
                 "gov": {"requests": http.gov.requests, "peak_rps": http.gov.peak_rps, "req_per_host": dict(http.gov.req_per_host),
                         "tripped_hosts": http.gov.tripped_hosts, "block_hits": dict(http.gov.block_hits)}}, default=str), encoding="utf-8")
+
+        if reuse:   # OSINT-only refresh (NVD/EPSS/KEV) - still zero packets to the target
+            cand = await enrich_cves(http, assets, P)
+        await wayback_api_enrich(http, assets, P)
+        mark_aliases(assets, cand)
 
         # ------------------------------------------------ 5. Tier-2 decision gate (one batched call per asset)
         P.set("decide", f"Calibrated decisions ({gate.stats()['model']}) for {len(assets)} assets", 80)
@@ -327,3 +301,74 @@ async def run_scan(max_hosts: int | None = None, do_ports: bool = True, use_wayb
         store.finish_scan(scan_id, snap["meta"], snap, status="done" if not KILL.tripped else "killed")
         P.set("done", f"Scan {scan_id} finished in {int(time.time() - t0)}s - {len(assets)} assets, {len(findings)} findings", 100)
         return snap
+
+
+async def enrich_cves(http, assets: dict, P) -> dict:
+    """Fingerprints -> NVD (CPE ranges) + EPSS + KEV, plus a deterministic version-range verdict per CVE."""
+    P.set("intel", "Loading CISA KEV catalogue", 72)
+    kev = await vi.load_kev(http)
+    prod_versions = {}
+    for a in assets.values():
+        for t in a.get("techs") or []:
+            if t.get("version") and t.get("cpe_product"):
+                prod_versions[(t["vendor"], t["cpe_product"], t["version"])] = t
+    P.set("intel", f"NVD CPE lookups for {len(prod_versions)} product/version pairs", 74)
+    cve_by_pv: dict[tuple, list] = {}
+    for i, (key, t) in enumerate(prod_versions.items()):
+        if KILL.tripped:
+            break
+        cve_by_pv[key] = await vi.nvd_for_cpe(http, key[0], key[1], key[2])
+        P.set("intel", f"NVD {i + 1}/{len(prod_versions)}: {t['product']} {key[2]} -> {len(cve_by_pv[key])} CVEs")
+    all_cves = sorted({c["id"] for lst in cve_by_pv.values() for c in lst})
+    P.set("intel", f"EPSS scores for {len(all_cves)} CVEs", 78)
+    epss = await vi.epss_scores(http, all_cves)
+    cand: dict[str, list] = defaultdict(list)
+    for a in assets.values():
+        for t in a.get("techs") or []:
+            for c in cve_by_pv.get((t["vendor"], t["cpe_product"], t.get("version")), []):
+                cand[a["host"]].append({**{k: v for k, v in c.items() if k != "cpe_matches"}, "product": t["product"], "version": t["version"],
+                                        "version_precision": t["version_precision"], "evidence": t["evidence"],
+                                        "range_check": vi.version_in_range(t["version"], t["cpe_product"], c.get("cpe_matches") or []),
+                                        "tech_confidence": t["confidence"], "kev": c["id"] in kev,
+                                        "kev_meta": kev.get(c["id"]), "epss": (epss.get(c["id"]) or {}).get("epss"),
+                                        "epss_pct": (epss.get(c["id"]) or {}).get("percentile")})
+    for h in cand:
+        cand[h] = sorted(cand[h], key=lambda c: (not c["kev"], -(c.get("epss") or 0), -(c.get("cvss") or 0)))[:300]
+    return cand
+
+
+API_URL_RX = re.compile(r"/(api|apis|rest|services|graphql|swagger|v\d)/|\.asmx|\.svc|wsdl|openapi", re.I)
+
+
+async def wayback_api_enrich(http, assets: dict, P):
+    """Historical API URLs from the Wayback CDX index (public archive, no packets to the target)."""
+    P.set("intel", "Wayback CDX: historical API endpoints", 79)
+    for apex in SCOPE.apex:
+        url = (f"http://web.archive.org/cdx/search/cdx?url=*.{apex}/*&output=json&fl=original&collapse=urlkey&limit=4000"
+               "&filter=original:.*(api|wsdl|graphql|swagger|asmx|svc|openapi|/rest/|/services/).*")
+        r = await http.osint(url, purpose="wayback-cdx-api", timeout=90, retries=2)
+        try:
+            rows = json.loads(r.text)[1:] if r.ok and r.status == 200 else []
+        except json.JSONDecodeError:
+            rows = []
+        n = 0
+        for row in rows:
+            u = row[0]
+            h = (urlsplit(u if "://" in u else "http://" + u).hostname or "").lower()
+            if h in assets and API_URL_RX.search(u):
+                lst = assets[h].setdefault("wayback_api_urls", []) or []
+                if u not in lst and len(lst) < 80:
+                    lst.append(u)
+                    assets[h]["wayback_api_urls"] = lst
+                    n += 1
+        AUDIT.write("collector.wayback-api", apex, urls=len(rows), attached=n)
+
+
+def mark_aliases(assets: dict, cand: dict):
+    """aubank.in hosts that redirect to their au.bank.in twin are aliases - keep them in inventory, don't double-count findings."""
+    for h, a in assets.items():
+        fu = ((a.get("web") or {}).get("final_url") or "")
+        fh = (urlsplit(fu).hostname or "").lower()
+        if fh and fh != h and fh in assets and assets[fh].get("probed"):
+            a["alias_of"] = fh
+            cand.pop(h, None)

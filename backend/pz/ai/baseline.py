@@ -99,6 +99,11 @@ def host_baseline(asset: dict, cves: list[dict]) -> dict[str, dict]:
 def cve_baseline(c: dict, asset: dict) -> float:
     """Naive scanner logic + a few transparent rules. 'Every CPE match is a finding' starts at 0.75."""
     p = 0.75
+    rng = c.get("range_check")
+    if rng == "out":
+        return 0.05          # detected version is outside every NVD affected range
+    if rng == "unbounded":
+        p = 0.45             # NVD record lists no version bounds - cannot confirm, send to analyst
     prec = c.get("version_precision")
     if prec == "minor":
         p -= 0.15
@@ -122,4 +127,4 @@ def vendor_baseline(cat: str) -> dict:
 
 def path_baseline(kind: str) -> float:
     return {"dangling-cname": 0.8, "unpinned-script-auth": 0.75, "vendor-concentration": 0.7,
-            "nonprod-exposed": 0.65, "email-spoofing": 0.6, "undocumented-api": 0.6}.get(kind, 0.5)
+            "nonprod-exposed": 0.65, "email-spoofing": 0.6, "undocumented-api": 0.6, "multi-tenant-platform": 0.75}.get(kind, 0.5)

@@ -8,7 +8,7 @@ Repo: `github.com/sudo-apt-Aniket/PerimeterZero-Zero-Token-Calibrated-EASM-Suppl
 
 ## 1. One-liner
 
-PerimeterZero starts from one seed domain (`aubank.in`). It continuously discovers, fingerprints, attributes and risk-ranks AU Bank's internet-facing estate and third-party dependencies, and every finding carries evidence and a **calibrated confidence**.
+PerimeterZero starts from AU Bank's seed domains (`aubank.in` and its RBI-mandated successor `au.bank.in`, to which `www.aubank.in` redirects). It continuously discovers, fingerprints, attributes and risk-ranks AU Bank's internet-facing estate and third-party dependencies, and every finding carries evidence and a **calibrated confidence**.
 
 The decision layer is **zero-output-token**: Google's **Gemini Decisions API** (`gemini-decision-2`) answers up to 1,000 batched yes/no, choice and score questions per asset in one call and returns calibrated probabilities instead of prose. No JSON-parsing errors, no hallucinated text. A generative model (`gemini-4-hydrogen`) is called **only selectively**, on redacted public data, to mine JS and write narratives.
 
@@ -121,7 +121,8 @@ Every row lists the evaluation weight it targets.
 
 ### Task 5 — Risk prioritisation & continuous monitoring (10% + 5%)
 - **Risk score (0–100), decomposed and shown in the UI:**
-  `Risk = conf × (0.30·Exploitability[CVSS,EPSS,KEV] + 0.25·Exposure[internet, no WAF, non-prod] + 0.25·Criticality[asset role, auth/payment pages] + 0.20·BlastRadius[graph degree/vendor centrality])`
+  `Risk = 100 × (0.30·Exploitability[CVSS,EPSS,KEV] + 0.25·Exposure[internet, no WAF, non-prod] + 0.25·Criticality[asset role, auth/payment pages] + 0.20·BlastRadius[graph degree/vendor centrality]) × (0.4 + 0.6·confidence)`
+  (confidence-weighted rather than multiplied outright, so a low-confidence critical lead still surfaces in the Verify queue instead of vanishing)
   Multipliers (capped): KEV, exposed non-prod, undocumented unauthenticated API, dangling DNS.
 - **Continuous monitoring:** scheduled scans (interval configurable, default 6 h). A bitemporal store (`valid_from/valid_to` + `recorded_at`) allows a "what changed since the last scan" diff: new or removed assets, technology/version changes, new APIs, new certs and expiries, new third parties, new or changed CVEs (including KEV additions). The drift feed ranks changes by risk delta.
 
@@ -209,9 +210,17 @@ Each step ships something demoable; if time runs out we stop at a working state.
 
 ## 12. Assumptions & open items
 
-- Seed domain is **`aubank.in`** (resolves, behind Cloudflare). Other AU apex domains get added if discovered and attributed.
+- Seeds are **`aubank.in`** and **`au.bank.in`**. `www.aubank.in` 301-redirects to `www.au.bank.in` (RBI `.bank.in` migration); the scope gate first blocked that redirect, and `au.bank.in` was then added to `scope.yaml` explicitly. Main sites sit behind a Cloudflare bot challenge: the scanner keeps its honest User-Agent and the circuit breaker pauses those hosts. No evasion.
 - Live scans run from your laptop/ISP. The webinar warned that the ISP may block on aggressive traffic, so the governor defaults are conservative.
 - AI needs a **Gemini API key** from Google AI Studio (`GEMINI_API_KEY`). Without one, the rule fallback runs and the dashboard labels decisions "baseline".
 - The Decisions API is beta (v1beta). Field names follow the official docs at aistudio.google.com/docs/decisions as of 2026-12-20.
 - `gh` CLI is not installed; pushing uses git over HTTPS as **sudo-apt-Aniket** (`aniketdakhole@gmail.com`, confirmed by the user).
 - NVD API without a key is slow (5 req/30 s); we cache aggressively and pre-seed for the demo.
+
+## 13. Implementation notes (as built, 2026-12-20)
+
+- Everything in §5–§7 is implemented under `backend/pz/`; the dashboard is under `frontend/`.
+- Extra guardrail **G11 – zero-packet re-analysis**: `python -m pz scan --reuse` replays all AI decisions and analysis on the stored collection.
+- GraphQL is detected via GET only (no introspection POST), in line with G4.
+- TCP checks skip IPs whose ASN holder is a shared CDN/cloud edge (G5).
+- AWS is not used. A future-scope deployment would put scheduled scans on Lambda/Fargate in ap-south-1.
